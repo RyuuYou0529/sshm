@@ -4,7 +4,7 @@ set -eu
 # Quick installer for sshm from GitHub Releases.
 # Usage:
 #   REPO="your-github-user/sshm" sh install.sh
-#   REPO="your-github-user/sshm" VERSION="v0.1.0" sh install.sh
+#   REPO="your-github-user/sshm" VERSION="2026.12.18" sh install.sh
 
 REPO="${REPO:-}"
 VERSION="${VERSION:-latest}"

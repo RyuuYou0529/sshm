@@ -3,7 +3,7 @@ set -eu
 
 BINARY="sshm"
 DIST_DIR="${DIST_DIR:-dist}"
-VERSION="${VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo dev)}"
+VERSION="${VERSION:-$(git describe --tags --exact-match 2>/dev/null || date +"%Y.%m.%d")}"
 COMMIT="${COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || echo none)}"
 DATE="${DATE:-$(date -u +"%Y-%m-%dT%H:%M:%SZ")}"
 LDFLAGS="-s -w -X sshm/cmd.Version=${VERSION} -X sshm/cmd.Commit=${COMMIT} -X sshm/cmd.Date=${DATE}"

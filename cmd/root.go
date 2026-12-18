@@ -4,10 +4,11 @@ import (
 	"fmt"
 	"os"
 
+	"sshm/internal/store"
 	"sshm/internal/tui"
 )
 
-// Version is injected at build time via -ldflags.
+// Version metadata injected at build time via -ldflags.
 var (
 	Version = "dev"
 	Commit  = "none"
@@ -17,7 +18,11 @@ var (
 // Execute routes CLI arguments to subcommands or launches the interactive TUI by default.
 func Execute(args []string) error {
 	if len(args) == 0 {
-		return tui.Run()
+		paths, err := store.DefaultPaths()
+		if err != nil {
+			return err
+		}
+		return tui.Run(paths)
 	}
 
 	switch args[0] {
@@ -46,12 +51,15 @@ func printUsage() {
 	fmt.Print(`sshm - Lightweight SSH host manager with TUI
 
 Usage:
-  sshm                        Launch interactive TUI
-  sshm init                   Backup ~/.ssh/config and import existing hosts
-  sshm export [file]          Export hosts marked as "sync" to a portable JSON file
-  sshm import <file>          Import hosts from an exported JSON file
-  sshm rollback [options]     Stop managing ~/.ssh/config and restore or flatten config
-  sshm version                Print version information
-  sshm help                   Show this help message
+  sshm                                  Launch interactive TUI
+  sshm init                             Backup ~/.ssh/config and import existing hosts
+  sshm export [file]                    Export "sync" hosts to a portable JSON file
+  sshm import <file>                    Open interactive import wizard for a JSON file
+  sshm rollback                         Interactive rollback prompt (backup or flatten)
+  sshm rollback --from-backup [file]    Restore ~/.ssh/config from backup (default: latest)
+  sshm rollback --flatten               Write managed hosts (by group) into ~/.ssh/config and exit sshm
+  sshm rollback --list-backups          List available ~/.ssh/config backups
+  sshm version                          Print version information
+  sshm help                             Show this help message
 `)
 }
