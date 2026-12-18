@@ -1,0 +1,88 @@
+package model
+
+import "time"
+
+const (
+	// StoreVersion is the schema version of store.json.
+	StoreVersion = 1
+
+	// ExportVersion is the schema version of exported sync bundles.
+	ExportVersion = 1
+
+	// DefaultGroup is the built-in group that cannot be renamed or deleted.
+	DefaultGroup = "ungrouped"
+
+	// DefaultPort is the default SSH TCP port.
+	DefaultPort = 22
+)
+
+// HostType controls whether a host is local-only or included during export.
+type HostType string
+
+const (
+	HostTypeLocal HostType = "local"
+	HostTypeSync  HostType = "sync"
+)
+
+// Store is the single source of truth persisted at ~/.config/sshm/store.json.
+type Store struct {
+	Version       int               `json:"version"`
+	Groups        []string          `json:"groups"`
+	Hosts         []Host            `json:"hosts"`
+	GlobalOptions map[string]string `json:"global_options,omitempty"`
+}
+
+// Host represents a single managed SSH host entry.
+type Host struct {
+	Alias        string            `json:"alias"`
+	HostName     string            `json:"hostname"`
+	User         string            `json:"user,omitempty"`
+	Port         int               `json:"port,omitempty"`
+	IdentityFile string            `json:"identity_file,omitempty"`
+	ProxyJump    string            `json:"proxy_jump,omitempty"`
+	Group        string            `json:"group"`
+	Type         HostType          `json:"type"`
+	Active       bool              `json:"active"`
+	ExtraOptions map[string]string `json:"extra_options,omitempty"`
+}
+
+// ExportBundle is the portable file produced by `sshm export` and consumed by `sshm import`.
+// It never contains private key material.
+type ExportBundle struct {
+	Version    int          `json:"version"`
+	ExportedAt time.Time    `json:"exported_at"`
+	Groups     []string     `json:"groups"`
+	Hosts      []ExportHost `json:"hosts"`
+}
+
+// ExportHost is the portable representation of a sync host inside an ExportBundle.
+type ExportHost struct {
+	Alias        string            `json:"alias"`
+	HostName     string            `json:"hostname"`
+	User         string            `json:"user,omitempty"`
+	Port         int               `json:"port,omitempty"`
+	IdentityFile string            `json:"identity_file,omitempty"`
+	ProxyJump    string            `json:"proxy_jump,omitempty"`
+	Group        string            `json:"group"`
+	ExtraOptions map[string]string `json:"extra_options,omitempty"`
+}
+
+// ConflictResolution describes how a duplicate-IP conflict is resolved during import.
+type ConflictResolution string
+
+const (
+	ConflictOverwrite ConflictResolution = "overwrite"
+	ConflictSkip      ConflictResolution = "skip"
+	ConflictKeepBoth  ConflictResolution = "keep_both"
+)
+
+// SSHKey describes a local SSH keypair discovered under ~/.ssh/.
+type SSHKey struct {
+	Name          string   `json:"name"`
+	PrivatePath   string   `json:"private_path"`
+	PublicPath    string   `json:"public_path,omitempty"`
+	HasPublicKey  bool     `json:"has_public_key"`
+	KeyType       string   `json:"key_type,omitempty"`
+	Comment       string   `json:"comment,omitempty"`
+	UsedByAliases []string `json:"used_by_aliases,omitempty"`
+}
