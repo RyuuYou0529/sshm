@@ -115,3 +115,28 @@ func TestExportAndImportConflictFlow(t *testing.T) {
 		t.Fatalf("expected full overwrite with multi-group + local + active, got %+v", h)
 	}
 }
+
+func TestPatternHostPercentHDoesNotFalseConflict(t *testing.T) {
+	dst := store.NewEmpty()
+	_ = store.AddHost(dst, model.Host{
+		Alias:    "c00*",
+		HostName: "%h",
+		User:     "liuyang",
+		Groups:   []string{"ungrouped"},
+		Type:     model.HostTypeLocal,
+		Active:   true,
+	})
+
+	incoming := []model.ExportHost{
+		{Alias: "gpu*", HostName: "%h", User: "alice", Groups: []string{"gpu"}},
+		{Alias: "c00*", HostName: "%h", User: "bob", Groups: []string{"lab"}},
+	}
+
+	nonConf, conf := SplitByIPConflict(dst, incoming)
+	if len(nonConf) != 1 || nonConf[0].Alias != "gpu*" {
+		t.Fatalf("expected gpu* (%%h) not to conflict with c00* (%%h), got nonConf=%+v", nonConf)
+	}
+	if len(conf) != 1 || conf[0].Incoming.Alias != "c00*" {
+		t.Fatalf("expected c00* to conflict by alias, got conf=%+v", conf)
+	}
+}

@@ -299,16 +299,32 @@ func DeleteGroup(st *model.Store, name string) error {
 	return nil
 }
 
+// IsPatternAlias reports whether alias is a wildcard or multi-pattern OpenSSH Host pattern
+// (such as "c00*", "*.lab", or "c00* !c001").
+func IsPatternAlias(alias string) bool {
+	return strings.ContainsAny(strings.TrimSpace(alias), "*?! ")
+}
+
+// IsConcreteHostName reports whether a HostName value represents a concrete IP or hostname
+// rather than an OpenSSH token (like "%h") or wildcard pattern.
+func IsConcreteHostName(hostname string) bool {
+	hn := strings.TrimSpace(hostname)
+	return hn != "" && !strings.ContainsAny(hn, "%*?")
+}
+
 // ValidateHost checks basic constraints on a host entry.
 func ValidateHost(h model.Host) error {
 	alias := strings.TrimSpace(h.Alias)
 	if alias == "" {
 		return errors.New("alias cannot be empty")
 	}
-	if strings.ContainsAny(alias, " \t\r\n*?") {
-		return fmt.Errorf("alias %q cannot contain whitespace or wildcards", alias)
+	if alias == "*" {
+		return errors.New(`bare "*" is reserved for global defaults`)
 	}
-	if strings.TrimSpace(h.HostName) == "" {
+	if strings.ContainsAny(alias, "\t\r\n") {
+		return fmt.Errorf("alias %q cannot contain tabs or newlines", alias)
+	}
+	if !IsPatternAlias(alias) && strings.TrimSpace(h.HostName) == "" {
 		return errors.New("hostname/IP cannot be empty")
 	}
 	if h.Port < 0 || h.Port > 65535 {
@@ -327,13 +343,17 @@ func FindHostIndexByAlias(st *model.Store, alias string) int {
 	return -1
 }
 
-// FindHostIndexByIP finds the first host index matching HostName (case-insensitive, trimmed).
+// FindHostIndexByIP finds the first host index matching a concrete HostName (case-insensitive).
+// Non-concrete tokens such as "%h" or empty HostNames never match as IP duplicates.
 func FindHostIndexByIP(st *model.Store, hostname string) int {
-	target := strings.ToLower(strings.TrimSpace(hostname))
-	if target == "" {
+	if !IsConcreteHostName(hostname) {
 		return -1
 	}
+	target := strings.ToLower(strings.TrimSpace(hostname))
 	for i, h := range st.Hosts {
+		if !IsConcreteHostName(h.HostName) {
+			continue
+		}
 		if strings.ToLower(strings.TrimSpace(h.HostName)) == target {
 			return i
 		}

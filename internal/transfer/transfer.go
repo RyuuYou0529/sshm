@@ -125,11 +125,17 @@ func LoadExportFile(inPath string) (*model.ExportBundle, error) {
 }
 
 // SplitByIPConflict separates selected incoming hosts into non-conflicting entries
-// and duplicate-IP conflicts against the local store.
-// Per specification, conflict detection is strictly based on matching HostName (IP).
+// and conflicts against the local store.
+// For concrete HostNames (IPs/domains), conflict detection strictly matches HostName.
+// For wildcard rules with non-concrete HostNames (such as "%h" or empty), it falls back to matching Alias.
 func SplitByIPConflict(st *model.Store, selected []model.ExportHost) (nonConflicts []model.ExportHost, conflicts []IPConflict) {
 	for _, incoming := range selected {
-		idx := store.FindHostIndexByIP(st, incoming.HostName)
+		var idx int
+		if store.IsConcreteHostName(incoming.HostName) {
+			idx = store.FindHostIndexByIP(st, incoming.HostName)
+		} else {
+			idx = store.FindHostIndexByAlias(st, incoming.Alias)
+		}
 		if idx >= 0 {
 			conflicts = append(conflicts, IPConflict{
 				Existing: st.Hosts[idx],

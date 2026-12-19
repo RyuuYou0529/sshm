@@ -156,6 +156,16 @@ func (m *Model) updateHosts(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setStatus(fmt.Sprintf("Host %q is inactive — press Space to activate before connecting", h.Alias), true)
 			return m, nil
 		}
+		if store.IsPatternAlias(h.Alias) {
+			prefix := patternLiteralPrefix(h.Alias)
+			m.confirmTarget = h.Alias
+			m.promptInput.SetValue(prefix)
+			m.promptInput.Placeholder = "e.g. c005"
+			m.promptInput.Focus()
+			m.promptErr = ""
+			m.modal = modalPatternSSH
+			return m, textinput.Blink
+		}
 		return m, m.launchSSH(h.Alias)
 
 	case " ":
@@ -359,7 +369,7 @@ func (m *Model) openJumpPicker(h model.Host) {
 	}
 	cursor := 0
 	for _, other := range m.st.Hosts {
-		if other.Alias == h.Alias {
+		if other.Alias == h.Alias || store.IsPatternAlias(other.Alias) {
 			continue
 		}
 		state := "active"
@@ -690,6 +700,39 @@ func (m *Model) updateConfirmDeleteHost(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *Model) updatePatternSSH(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.promptInput.Blur()
+		m.modal = modalNone
+		return m, nil
+	case "enter":
+		target := strings.TrimSpace(m.promptInput.Value())
+		if target == "" || strings.ContainsAny(target, " \t*?") {
+			m.promptErr = "Enter a concrete target hostname (no whitespace or wildcards)"
+			return m, nil
+		}
+		m.promptInput.Blur()
+		m.modal = modalNone
+		return m, m.launchSSH(target)
+	}
+	var cmd tea.Cmd
+	m.promptInput, cmd = m.promptInput.Update(msg)
+	return m, cmd
+}
+
+func patternLiteralPrefix(alias string) string {
+	first := strings.Fields(alias)
+	if len(first) == 0 {
+		return ""
+	}
+	token := first[0]
+	if idx := strings.IndexAny(token, "*?!"); idx >= 0 {
+		return token[:idx]
+	}
+	return token
+}
+
 // --- Hosts Browse View ---
 
 func (m *Model) viewHosts(width, height int) string {
@@ -789,6 +832,9 @@ func (m *Model) renderHostListPane(innerW, innerH int) string {
 			}
 
 			var notes []string
+			if store.IsPatternAlias(h.Alias) {
+				notes = append(notes, styleWarn.Render("[pattern]"))
+			}
 			if h.ProxyJump != "" {
 				if warn := store.JumpWarning(m.st, h); warn != "" {
 					notes = append(notes, styleWarn.Render("⚠ "+warn))

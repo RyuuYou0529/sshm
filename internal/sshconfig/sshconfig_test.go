@@ -138,3 +138,65 @@ Host *
 		t.Fatalf("restored config mismatch:\n%s", string(restoredBytes))
 	}
 }
+
+func TestWildcardHostPatternParseAndRenderOrder(t *testing.T) {
+	home := t.TempDir()
+	paths := store.PathsForHome(home, "")
+
+	cfg := `Host c00*
+  HostName %h
+  Port 22
+  User liuyang
+  IdentityFile ~/.ssh/amax
+
+Host c005
+  HostName 10.100.8.92
+  User ryuuyou
+
+Host *
+  ServerAliveInterval 10
+`
+	if err := os.MkdirAll(paths.SSHDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.SSHConfigFile, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Init(paths)
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	if res.ImportedHosts != 2 {
+		t.Fatalf("expected 2 hosts (c00* and c005), got %d", res.ImportedHosts)
+	}
+
+	st, err := store.Load(paths.StoreFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx := store.FindHostIndexByAlias(st, "c00*")
+	if idx < 0 {
+		t.Fatalf("expected wildcard host c00* imported, got %+v", st.Hosts)
+	}
+	p := st.Hosts[idx]
+	if p.HostName != "%h" || p.Port != 22 || p.User != "liuyang" || p.IdentityFile != "~/.ssh/amax" {
+		t.Fatalf("unexpected wildcard host fields: %+v", p)
+	}
+
+	// Verify rendered order: exact host c005 BEFORE wildcard c00* BEFORE global Host *.
+	managedBytes, err := os.ReadFile(paths.ManagedConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(managedBytes)
+	posExact := strings.Index(text, "Host c005")
+	posWild := strings.Index(text, "Host c00*")
+	posGlobal := strings.Index(text, "Host *")
+	if posExact < 0 || posWild < 0 || posGlobal < 0 {
+		t.Fatalf("missing expected blocks in managed config:\n%s", text)
+	}
+	if !(posExact < posWild && posWild < posGlobal) {
+		t.Fatalf("expected order c005 < c00* < Host *, got positions %d, %d, %d:\n%s", posExact, posWild, posGlobal, text)
+	}
+}

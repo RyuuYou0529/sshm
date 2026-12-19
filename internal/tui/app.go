@@ -43,6 +43,7 @@ const (
 	modalHostGroupChecklist
 	modalJumpPicker
 	modalConfirmDeleteHost
+	modalPatternSSH
 	modalGroupAdd
 	modalGroupRename
 	modalConfirmDeleteGroup
@@ -371,6 +372,8 @@ func (m *Model) updateModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.updateHostGroupChecklist(msg)
 	case modalConfirmDeleteHost:
 		return m.updateConfirmDeleteHost(msg)
+	case modalPatternSSH:
+		return m.updatePatternSSH(msg)
 	case modalGroupAdd, modalGroupRename:
 		return m.updateGroupPrompt(msg)
 	case modalConfirmDeleteGroup:
@@ -552,6 +555,10 @@ func (m *Model) renderModal(width, height int) string {
 			styleTitle.Render("Confirm Delete Host"),
 			m.confirmTarget,
 			styleMuted.Render("Press y / Enter to confirm, or n / Esc to cancel."))
+	case modalPatternSSH:
+		content = m.viewSimplePrompt(
+			fmt.Sprintf("Connect via Pattern %q", m.confirmTarget),
+			"Enter concrete target hostname to SSH into:")
 	case modalGroupAdd:
 		content = m.viewSimplePrompt("New Group", "Enter a new group name:")
 	case modalGroupRename:

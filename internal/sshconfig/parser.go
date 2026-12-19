@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"sshm/internal/model"
+	"sshm/internal/store"
 )
 
 // ParseResult contains named hosts and global wildcard options extracted from ~/.ssh/config.
@@ -73,21 +74,28 @@ func Parse(r io.Reader) (*ParseResult, error) {
 				activeIndices = nil
 				continue
 			}
-			var concrete []string
+
+			// If any token contains a wildcard/negation (*, ?, !), preserve the whole
+			// Host pattern line intact (e.g. "c00*" or "c00* !c001") as a single pattern entry.
+			// Otherwise, expand multiple concrete aliases on the same Host line individually.
+			hasWildcard := false
 			for _, p := range patterns {
 				if strings.ContainsAny(p, "*?!") {
-					continue
+					hasWildcard = true
+					break
 				}
-				concrete = append(concrete, p)
 			}
-			if len(concrete) == 0 {
-				kind = sectionSkip
-				activeIndices = nil
-				continue
+
+			var aliases []string
+			if hasWildcard {
+				aliases = []string{strings.Join(patterns, " ")}
+			} else {
+				aliases = patterns
 			}
+
 			kind = sectionHosts
 			activeIndices = activeIndices[:0]
-			for _, alias := range concrete {
+			for _, alias := range aliases {
 				if idx, exists := seenAliases[alias]; exists {
 					activeIndices = append(activeIndices, idx)
 					continue
@@ -130,9 +138,9 @@ func Parse(r io.Reader) (*ParseResult, error) {
 		return nil, err
 	}
 
-	// OpenSSH defaults HostName to the Host alias if omitted.
+	// OpenSSH defaults HostName to the Host alias if omitted (for concrete hosts only).
 	for i := range res.Hosts {
-		if res.Hosts[i].HostName == "" {
+		if res.Hosts[i].HostName == "" && !store.IsPatternAlias(res.Hosts[i].Alias) {
 			res.Hosts[i].HostName = res.Hosts[i].Alias
 		}
 	}

@@ -42,12 +42,17 @@ func RenderHosts(st *model.Store, mode RenderMode) string {
 	}
 
 	byGroup := make(map[string][]model.Host, len(st.Groups))
+	patternsByGroup := make(map[string][]model.Host, len(st.Groups))
 	for _, h := range st.Hosts {
 		if mode == RenderManaged && !h.Active {
 			continue
 		}
 		primary := primaryGroupForHost(st.Groups, h.Groups)
-		byGroup[primary] = append(byGroup[primary], h)
+		if store.IsPatternAlias(h.Alias) {
+			patternsByGroup[primary] = append(patternsByGroup[primary], h)
+		} else {
+			byGroup[primary] = append(byGroup[primary], h)
+		}
 	}
 
 	emittedAny := false
@@ -62,6 +67,27 @@ func RenderHosts(st *model.Store, mode RenderMode) string {
 		emittedAny = true
 		fmt.Fprintf(&b, "# === Group: %s ===\n", g)
 		for _, h := range hosts {
+			writeHostBlock(&b, h, mode == RenderFlattened && !h.Active)
+		}
+	}
+
+	// Emit wildcard/pattern rules after concrete hosts and before Host * so OpenSSH's
+	// first-match-wins precedence lets exact hosts override wildcard defaults.
+	emittedPatternHeader := false
+	for _, g := range st.Groups {
+		patterns := patternsByGroup[g]
+		if len(patterns) == 0 {
+			continue
+		}
+		if !emittedPatternHeader {
+			if emittedAny {
+				b.WriteString("\n")
+			}
+			b.WriteString("# === Wildcard / Pattern Rules ===\n")
+			emittedPatternHeader = true
+			emittedAny = true
+		}
+		for _, h := range patterns {
 			writeHostBlock(&b, h, mode == RenderFlattened && !h.Active)
 		}
 	}

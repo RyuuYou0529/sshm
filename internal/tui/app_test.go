@@ -202,3 +202,38 @@ func TestTUIBatchGroupAndTypeMembership(t *testing.T) {
 		t.Fatalf("expected both hosts set to sync, got %v / %v", m.st.Hosts[0].Type, m.st.Hosts[1].Type)
 	}
 }
+
+func TestTUIPatternHostPromptOnEnter(t *testing.T) {
+	home := t.TempDir()
+	paths := store.PathsForHome(home, "")
+
+	st := store.NewEmpty()
+	_ = store.AddHost(st, model.Host{
+		Alias:        "c00*",
+		HostName:     "%h",
+		User:         "liuyang",
+		IdentityFile: "~/.ssh/amax",
+		Groups:       []string{model.DefaultGroup},
+		Type:         model.HostTypeLocal,
+		Active:       true,
+	})
+	_ = store.Save(paths.StoreFile, st)
+
+	m, err := newModel(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(m.View(), "[pattern]") {
+		t.Fatalf("expected [pattern] badge in Hosts view")
+	}
+
+	updated, _ := m.Update(keyMsg("enter"))
+	m = updated.(*Model)
+	if m.modal != modalPatternSSH {
+		t.Fatalf("expected modalPatternSSH on Enter, got %v", m.modal)
+	}
+	if m.promptInput.Value() != "c00" {
+		t.Fatalf("expected prefilled prefix \"c00\", got %q", m.promptInput.Value())
+	}
+}
