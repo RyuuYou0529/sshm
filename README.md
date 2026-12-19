@@ -41,7 +41,7 @@ git push origin 2026.12.18
 Other machines can install directly from GitHub Releases into `~/.local/bin/sshm`:
 
 ```sh
-REPO="<your-github-user>/sshm" sh scripts/install.sh
+curl -fsSL https://raw.githubusercontent.com/RyuuYou0529/sshm/main/scripts/install.sh | sh
 ```
 
 ## CLI Usage
