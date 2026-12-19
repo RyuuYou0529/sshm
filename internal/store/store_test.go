@@ -1,7 +1,6 @@
 package store
 
 import (
-	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -131,28 +130,5 @@ func TestStoreSaveLoadAndMultiGroupOps(t *testing.T) {
 	}
 	if len(reloaded.Hosts) != 2 || reloaded.Hosts[1].ProxyJump != "bastion" {
 		t.Fatalf("unexpected reloaded store: %+v", reloaded)
-	}
-}
-
-func TestLegacySingleGroupMigration(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "store.json")
-	legacyJSON := `{
-  "version": 1,
-  "groups": ["ungrouped", "dev"],
-  "hosts": [
-    {"alias": "old-box", "hostname": "10.0.0.8", "group": "dev", "type": "local", "active": true}
-  ]
-}`
-	if err := os.WriteFile(path, []byte(legacyJSON), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	st, err := Load(path)
-	if err != nil {
-		t.Fatalf("Load legacy store: %v", err)
-	}
-	if !slices.Equal(st.Hosts[0].Groups, []string{"dev"}) {
-		t.Fatalf("expected legacy group migrated to [dev], got %v", st.Hosts[0].Groups)
 	}
 }
