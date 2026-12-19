@@ -46,11 +46,8 @@ func RenderHosts(st *model.Store, mode RenderMode) string {
 		if mode == RenderManaged && !h.Active {
 			continue
 		}
-		g := h.Group
-		if g == "" {
-			g = model.DefaultGroup
-		}
-		byGroup[g] = append(byGroup[g], h)
+		primary := primaryGroupForHost(st.Groups, h.Groups)
+		byGroup[primary] = append(byGroup[primary], h)
 	}
 
 	emittedAny := false
@@ -84,11 +81,28 @@ func RenderHosts(st *model.Store, mode RenderMode) string {
 	return b.String()
 }
 
+func primaryGroupForHost(storeGroups, hostGroups []string) string {
+	for _, g := range storeGroups {
+		for _, hg := range hostGroups {
+			if hg == g {
+				return g
+			}
+		}
+	}
+	if len(hostGroups) > 0 && hostGroups[0] != "" {
+		return hostGroups[0]
+	}
+	return model.DefaultGroup
+}
+
 func writeHostBlock(b *strings.Builder, h model.Host, commented bool) {
 	prefix := ""
 	if commented {
 		prefix = "# "
 		b.WriteString("# [inactive]\n")
+	}
+	if len(h.Groups) > 1 {
+		fmt.Fprintf(b, "# groups: %s\n", strings.Join(h.Groups, ", "))
 	}
 	fmt.Fprintf(b, "%sHost %s\n", prefix, h.Alias)
 	if h.HostName != "" {

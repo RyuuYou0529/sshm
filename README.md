@@ -4,7 +4,7 @@ Lightweight SSH host manager with a modal TUI and portable export/import sync, b
 
 ## Features
 
-- **Group & Type model**: Every host has one `group` (default `ungrouped`) and one `type` (`local` or `sync`).
+- **Multi-Group & Type model**: A host can belong to multiple custom groups (hosts without custom groups fall back to `ungrouped`) and has one `type` (`local` or `sync`). In `[2] Groups`, press `Enter` on any custom group or type (`sync`/`local`) to batch-check which hosts belong to it.
 - **Per-machine activation**: Toggle hosts `active` / `inactive` locally; only active hosts are rendered into `~/.ssh/config.d/sshm.conf` and connectable.
 - **Clean `~/.ssh/config` takeover & safe rollback**:
   - `sshm init` backs up `~/.ssh/config` and replaces it with a single `Include ~/.ssh/config.d/sshm.conf`.

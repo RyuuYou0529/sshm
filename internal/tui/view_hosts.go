@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,7 +21,7 @@ const (
 	fieldPort
 	fieldIdentityFile
 	fieldProxyJump
-	fieldGroup
+	fieldGroups
 	fieldType
 	fieldActive
 	fieldCount
@@ -32,8 +31,7 @@ type hostFormState struct {
 	isEdit       bool
 	origAlias    string
 	focus        int
-	inputs       [6]textinput.Model
-	groupIdx     int
+	inputs       [7]textinput.Model
 	hostType     model.HostType
 	active       bool
 	extraOptions map[string]string
@@ -49,11 +47,11 @@ func (m *Model) filteredHosts() []model.Host {
 
 	var out []model.Host
 	for _, h := range m.st.Hosts {
-		if selectedGroup != "" && h.Group != selectedGroup {
+		if selectedGroup != "" && !store.HostHasGroup(h, selectedGroup) {
 			continue
 		}
 		if q != "" {
-			hay := strings.ToLower(h.Alias + " " + h.HostName + " " + h.User + " " + h.Group + " " + h.ProxyJump)
+			hay := strings.ToLower(h.Alias + " " + h.HostName + " " + h.User + " " + store.FormatHostGroups(h) + " " + h.ProxyJump)
 			if !strings.Contains(hay, q) {
 				continue
 			}
@@ -155,7 +153,7 @@ func (m *Model) updateHosts(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if !h.Active {
-			m.setStatus(fmt.Sprintf("Host %q is inactive — press Space to activate first", h.Alias), true)
+			m.setStatus(fmt.Sprintf("Host %q is inactive — press Space to activate before connecting", h.Alias), true)
 			return m, nil
 		}
 		return m, m.launchSSH(h.Alias)
@@ -208,7 +206,7 @@ func (m *Model) updateHosts(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if !ok {
 			return m, nil
 		}
-		m.openGroupPicker(h)
+		m.openHostGroupChecklist(h)
 
 	case "p":
 		h, ok := m.selectedHost()
@@ -237,7 +235,94 @@ func (m *Model) updateHosts(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// --- Pickers (Key, Group, ProxyJump) ---
+// --- Multi-select Group Checklist for a Single Host ---
+
+func (m *Model) openHostGroupChecklist(h model.Host) {
+	var custom []string
+	checks := map[string]bool{}
+	for _, g := range m.st.Groups {
+		if g == model.DefaultGroup {
+			continue
+		}
+		custom = append(custom, g)
+		checks[g] = store.HostHasGroup(h, g)
+	}
+	if len(custom) == 0 {
+		m.setStatus("No custom groups yet — press 2 (Groups) then 'a' to create a group", true)
+		return
+	}
+	m.pickerTarget = h.Alias
+	m.hostGroupList = custom
+	m.hostGroupChecks = checks
+	m.hostGroupCursor = 0
+	m.modal = modalHostGroupChecklist
+}
+
+func (m *Model) updateHostGroupChecklist(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.modal = modalNone
+		return m, nil
+	case "j", "down":
+		if m.hostGroupCursor < len(m.hostGroupList)-1 {
+			m.hostGroupCursor++
+		}
+	case "k", "up":
+		if m.hostGroupCursor > 0 {
+			m.hostGroupCursor--
+		}
+	case " ":
+		if m.hostGroupCursor >= 0 && m.hostGroupCursor < len(m.hostGroupList) {
+			g := m.hostGroupList[m.hostGroupCursor]
+			m.hostGroupChecks[g] = !m.hostGroupChecks[g]
+		}
+	case "enter":
+		var chosen []string
+		for _, g := range m.hostGroupList {
+			if m.hostGroupChecks[g] {
+				chosen = append(chosen, g)
+			}
+		}
+		if err := store.SetHostGroups(m.st, m.pickerTarget, chosen); err != nil {
+			m.setStatus(err.Error(), true)
+		} else if err := m.persistAndRender(); err != nil {
+			m.setStatus(err.Error(), true)
+		} else {
+			label := model.DefaultGroup
+			if len(chosen) > 0 {
+				label = strings.Join(chosen, ", ")
+			}
+			m.setStatus(fmt.Sprintf("Updated groups for %q -> %s", m.pickerTarget, label), false)
+		}
+		m.modal = modalNone
+	}
+	return m, nil
+}
+
+func (m *Model) viewHostGroupChecklist() string {
+	counts := store.GroupCounts(m.st)
+	lines := []string{
+		styleTitle.Render(fmt.Sprintf("Assign Groups for %q", m.pickerTarget)),
+		styleMuted.Render("A host can belong to multiple groups. Uncheck all to fall back to \"ungrouped\"."),
+		"",
+	}
+	for i, g := range m.hostGroupList {
+		box := "[ ]"
+		if m.hostGroupChecks[g] {
+			box = "[x]"
+		}
+		row := fmt.Sprintf("%s %-24s %s", box, g, styleMuted.Render(fmt.Sprintf("(%d host(s))", counts[g])))
+		if i == m.hostGroupCursor {
+			lines = append(lines, styleSelected.Render("▸ "+row))
+		} else {
+			lines = append(lines, "  "+row)
+		}
+	}
+	lines = append(lines, "", styleMuted.Render("Space: toggle  Enter: save  Esc: cancel"))
+	return strings.Join(lines, "\n")
+}
+
+// --- Single-select Pickers (Key, ProxyJump) ---
 
 func (m *Model) openKeyPicker(h model.Host) {
 	m.refreshAuxiliary()
@@ -266,26 +351,6 @@ func (m *Model) openKeyPicker(h model.Host) {
 	m.pickerCursor = cursor
 	m.pickerTarget = h.Alias
 	m.modal = modalKeyPicker
-}
-
-func (m *Model) openGroupPicker(h model.Host) {
-	var opts []pickerOption
-	cursor := 0
-	counts := store.GroupCounts(m.st)
-	for i, g := range m.st.Groups {
-		opts = append(opts, pickerOption{
-			label: g,
-			value: g,
-			desc:  fmt.Sprintf("%d host(s)", counts[g]),
-		})
-		if g == h.Group {
-			cursor = i
-		}
-	}
-	m.pickerItems = opts
-	m.pickerCursor = cursor
-	m.pickerTarget = h.Alias
-	m.modal = modalGroupPicker
 }
 
 func (m *Model) openJumpPicker(h model.Host) {
@@ -339,8 +404,6 @@ func (m *Model) updatePicker(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		switch m.modal {
 		case modalKeyPicker:
 			err = store.SetHostKey(m.st, m.pickerTarget, picked.value)
-		case modalGroupPicker:
-			err = store.SetHostGroup(m.st, m.pickerTarget, picked.value)
 		case modalJumpPicker:
 			idx := store.FindHostIndexByAlias(m.st, m.pickerTarget)
 			if idx >= 0 {
@@ -366,8 +429,6 @@ func (m *Model) viewPicker() string {
 	switch m.modal {
 	case modalKeyPicker:
 		title = fmt.Sprintf("Select Local SSH Key for %q", m.pickerTarget)
-	case modalGroupPicker:
-		title = fmt.Sprintf("Move %q to Group", m.pickerTarget)
 	case modalJumpPicker:
 		title = fmt.Sprintf("Select ProxyJump Host for %q", m.pickerTarget)
 	}
@@ -390,27 +451,27 @@ func (m *Model) viewPicker() string {
 // --- Host Add / Edit Form ---
 
 func (m *Model) openHostForm(isEdit bool, existing model.Host) {
-	placeholders := [6]string{
+	placeholders := [7]string{
 		"e.g. gpu-01",
 		"e.g. 10.8.0.12",
 		"e.g. ryuuyou",
 		"22",
 		"~/.ssh/id_ed25519 (optional)",
 		"jump-host alias (optional)",
+		"comma-separated, e.g. gpu, lab (blank = ungrouped)",
 	}
-	var inputs [6]textinput.Model
+	var inputs [7]textinput.Model
 	for i := range inputs {
 		ti := textinput.New()
 		ti.Placeholder = placeholders[i]
-		ti.Width = 40
-		ti.CharLimit = 128
+		ti.Width = 44
+		ti.CharLimit = 160
 		inputs[i] = ti
 	}
 
 	form := hostFormState{
 		isEdit:   isEdit,
 		inputs:   inputs,
-		groupIdx: 0,
 		hostType: model.HostTypeLocal,
 		active:   true,
 	}
@@ -425,14 +486,17 @@ func (m *Model) openHostForm(isEdit bool, existing model.Host) {
 		}
 		form.inputs[fieldIdentityFile].SetValue(existing.IdentityFile)
 		form.inputs[fieldProxyJump].SetValue(existing.ProxyJump)
-		if idx := slices.Index(m.st.Groups, existing.Group); idx >= 0 {
-			form.groupIdx = idx
+		if !(len(existing.Groups) == 1 && existing.Groups[0] == model.DefaultGroup) {
+			form.inputs[fieldGroups].SetValue(strings.Join(existing.Groups, ", "))
 		}
 		form.hostType = existing.Type
 		form.active = existing.Active
 		form.extraOptions = existing.ExtraOptions
 	} else if m.groupFilterIdx > 0 && m.groupFilterIdx-1 < len(m.st.Groups) {
-		form.groupIdx = m.groupFilterIdx - 1
+		g := m.st.Groups[m.groupFilterIdx-1]
+		if g != model.DefaultGroup {
+			form.inputs[fieldGroups].SetValue(g)
+		}
 	}
 
 	form.inputs[fieldAlias].Focus()
@@ -464,18 +528,6 @@ func (m *Model) updateHostForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	// Non-text toggle fields
 	switch f.focus {
-	case fieldGroup:
-		switch msg.String() {
-		case "left", "h":
-			if len(m.st.Groups) > 0 {
-				f.groupIdx = (f.groupIdx - 1 + len(m.st.Groups)) % len(m.st.Groups)
-			}
-		case "right", "l", " ":
-			if len(m.st.Groups) > 0 {
-				f.groupIdx = (f.groupIdx + 1) % len(m.st.Groups)
-			}
-		}
-		return m, nil
 	case fieldType:
 		switch msg.String() {
 		case "left", "right", "h", "l", " ":
@@ -494,7 +546,7 @@ func (m *Model) updateHostForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// Text input fields (0..5)
+	// Text input fields (0..6)
 	if f.focus >= 0 && f.focus < len(f.inputs) {
 		var cmd tea.Cmd
 		f.inputs[f.focus], cmd = f.inputs[f.focus].Update(msg)
@@ -527,10 +579,8 @@ func (m *Model) submitHostForm() (tea.Model, tea.Cmd) {
 		port = p
 	}
 
-	group := model.DefaultGroup
-	if f.groupIdx >= 0 && f.groupIdx < len(m.st.Groups) {
-		group = m.st.Groups[f.groupIdx]
-	}
+	rawGroups := strings.Split(f.inputs[fieldGroups].Value(), ",")
+	groups := store.NormalizeHostGroups(rawGroups)
 
 	host := model.Host{
 		Alias:        strings.TrimSpace(f.inputs[fieldAlias].Value()),
@@ -539,7 +589,7 @@ func (m *Model) submitHostForm() (tea.Model, tea.Cmd) {
 		Port:         port,
 		IdentityFile: strings.TrimSpace(f.inputs[fieldIdentityFile].Value()),
 		ProxyJump:    strings.TrimSpace(f.inputs[fieldProxyJump].Value()),
-		Group:        group,
+		Groups:       groups,
 		Type:         f.hostType,
 		Active:       f.active,
 		ExtraOptions: f.extraOptions,
@@ -584,7 +634,7 @@ func (m *Model) viewHostForm() string {
 		"Port",
 		"IdentityFile",
 		"ProxyJump",
-		"Group",
+		"Groups",
 		"Type",
 		"Active",
 	}
@@ -594,12 +644,6 @@ func (m *Model) viewHostForm() string {
 		lbl := styleLabel.Render(labels[i] + ":")
 		var val string
 		switch i {
-		case fieldGroup:
-			g := model.DefaultGroup
-			if f.groupIdx >= 0 && f.groupIdx < len(m.st.Groups) {
-				g = m.st.Groups[f.groupIdx]
-			}
-			val = fmt.Sprintf("◀ %s ▶", g)
 		case fieldType:
 			val = fmt.Sprintf("◀ %s ▶", f.hostType)
 		case fieldActive:
@@ -615,7 +659,7 @@ func (m *Model) viewHostForm() string {
 		prefix := "  "
 		if i == f.focus {
 			prefix = "▸ "
-			if i >= fieldGroup {
+			if i >= fieldType {
 				val = styleSelected.Render(" " + val + " ")
 			}
 		}
@@ -625,7 +669,7 @@ func (m *Model) viewHostForm() string {
 	if f.errMsg != "" {
 		lines = append(lines, "", styleError.Render(f.errMsg))
 	}
-	lines = append(lines, "", styleMuted.Render("Tip: Press Ctrl+S to save from any field; use 'i'/'p' in Hosts list for pickers."))
+	lines = append(lines, "", styleMuted.Render("Tip: Ctrl+S saves from any field; use 'g'/'i'/'p' in Hosts list for pickers."))
 	return strings.Join(lines, "\n")
 }
 
@@ -819,7 +863,7 @@ func (m *Model) renderHostDetailPane(innerW, innerH int) string {
 		fmt.Sprintf("%s %s", styleLabel.Render("IdentityFile:"), keyText),
 		fmt.Sprintf("%s %s    %s %s    %s %s",
 			styleLabel.Render("ProxyJump:"), jumpText,
-			styleMuted.Render("Group:"), h.Group,
+			styleMuted.Render("Groups:"), store.FormatHostGroups(h),
 			styleMuted.Render("Type:"), h.Type),
 		fmt.Sprintf("%s %s", styleLabel.Render("Status:"), status),
 	}

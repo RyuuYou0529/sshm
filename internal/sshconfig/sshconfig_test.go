@@ -3,6 +3,7 @@ package sshconfig
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -37,7 +38,7 @@ Host *
 		t.Fatal(err)
 	}
 
-	// 1. Init backs up ~/.ssh/config and imports hosts as (local, ungrouped, active).
+	// 1. Init backs up ~/.ssh/config and imports hosts as (local, [ungrouped], active).
 	res, err := Init(paths)
 	if err != nil {
 		t.Fatalf("Init: %v", err)
@@ -53,7 +54,7 @@ Host *
 	if len(st.Hosts) != 2 {
 		t.Fatalf("expected 2 hosts, got %d", len(st.Hosts))
 	}
-	if st.Hosts[0].Group != model.DefaultGroup || st.Hosts[0].Type != model.HostTypeLocal || !st.Hosts[0].Active {
+	if !slices.Equal(st.Hosts[0].Groups, []string{model.DefaultGroup}) || st.Hosts[0].Type != model.HostTypeLocal || !st.Hosts[0].Active {
 		t.Fatalf("unexpected host defaults: %+v", st.Hosts[0])
 	}
 	if st.Hosts[0].Port != 2222 || st.Hosts[0].ExtraOptions["ForwardAgent"] != "yes" {
@@ -78,9 +79,11 @@ Host *
 		t.Fatalf("expected ~/.ssh/config to be clean Include-only, got:\n%s", string(cfgBytes))
 	}
 
-	// 2. Disable dev-b and organize into groups; managed config omits inactive dev-b.
+	// 2. Assign dev-a to multiple groups ("lab", "gpu") and disable dev-b.
+	// Managed config must emit active dev-a ONCE with a `# groups: lab, gpu` comment.
 	_ = store.AddGroup(st, "lab")
-	_ = store.SetHostGroup(st, "dev-a", "lab")
+	_ = store.AddGroup(st, "gpu")
+	_ = store.SetHostGroups(st, "dev-a", []string{"lab", "gpu"})
 	_, _ = store.ToggleActive(st, "dev-b")
 	if err := WriteManaged(paths, st); err != nil {
 		t.Fatalf("WriteManaged: %v", err)
@@ -90,8 +93,14 @@ Host *
 		t.Fatal(err)
 	}
 	managedText := string(managedBytes)
-	if !strings.Contains(managedText, "Host dev-a") || strings.Contains(managedText, "Host dev-b") {
-		t.Fatalf("managed config should include active dev-a only:\n%s", managedText)
+	if strings.Count(managedText, "Host dev-a") != 1 {
+		t.Fatalf("expected dev-a emitted exactly once, got:\n%s", managedText)
+	}
+	if !strings.Contains(managedText, "# groups: lab, gpu") {
+		t.Fatalf("expected multi-group annotation in managed config:\n%s", managedText)
+	}
+	if strings.Contains(managedText, "Host dev-b") {
+		t.Fatalf("managed config should omit inactive dev-b:\n%s", managedText)
 	}
 
 	// 3. Rollback option 2: flatten into ~/.ssh/config ordered by group.

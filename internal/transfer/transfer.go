@@ -35,7 +35,7 @@ type ImportSummary struct {
 }
 
 // BuildExportBundle constructs a portable bundle containing all type=sync hosts
-// and the groups they belong to. Private key material is never included.
+// and all groups they belong to. Private key material is never included.
 func BuildExportBundle(st *model.Store) *model.ExportBundle {
 	bundle := &model.ExportBundle{
 		Version:    model.ExportVersion,
@@ -49,11 +49,10 @@ func BuildExportBundle(st *model.Store) *model.ExportBundle {
 		if h.Type != model.HostTypeSync {
 			continue
 		}
-		g := h.Group
-		if g == "" {
-			g = model.DefaultGroup
+		groups := store.NormalizeHostGroups(h.Groups)
+		for _, g := range groups {
+			usedGroups[g] = true
 		}
-		usedGroups[g] = true
 
 		var extra map[string]string
 		if len(h.ExtraOptions) > 0 {
@@ -70,7 +69,7 @@ func BuildExportBundle(st *model.Store) *model.ExportBundle {
 			Port:         h.Port,
 			IdentityFile: h.IdentityFile,
 			ProxyJump:    h.ProxyJump,
-			Group:        g,
+			Groups:       groups,
 			ExtraOptions: extra,
 		})
 	}
@@ -80,7 +79,6 @@ func BuildExportBundle(st *model.Store) *model.ExportBundle {
 			bundle.Groups = append(bundle.Groups, g)
 		}
 	}
-	// Include any stray group names not in st.Groups.
 	for g := range usedGroups {
 		if !slices.Contains(bundle.Groups, g) {
 			bundle.Groups = append(bundle.Groups, g)
@@ -121,9 +119,7 @@ func LoadExportFile(inPath string) (*model.ExportBundle, error) {
 		return nil, fmt.Errorf("invalid export file %s: missing version", inPath)
 	}
 	for i := range bundle.Hosts {
-		if strings.TrimSpace(bundle.Hosts[i].Group) == "" {
-			bundle.Hosts[i].Group = model.DefaultGroup
-		}
+		bundle.Hosts[i].Groups = store.NormalizeHostGroups(bundle.Hosts[i].Groups)
 	}
 	return &bundle, nil
 }
@@ -148,7 +144,6 @@ func SplitByIPConflict(st *model.Store, selected []model.ExportHost) (nonConflic
 
 // ApplyNonConflict imports a single host that has no IP conflict.
 // Imported hosts are always stored with type="local" and active=true.
-// If aliasOverride is non-empty, it replaces incoming.Alias (useful when alias collides on a different IP).
 func ApplyNonConflict(st *model.Store, incoming model.ExportHost, aliasOverride string) error {
 	h := exportHostToLocalHost(incoming)
 	if strings.TrimSpace(aliasOverride) != "" {
@@ -169,7 +164,6 @@ func ApplyConflictDecision(st *model.Store, decision ImportDecision) (model.Conf
 	case model.ConflictOverwrite:
 		idx := store.FindHostIndexByIP(st, decision.Conflict.Existing.HostName)
 		if idx < 0 {
-			// Fall back to alias lookup if existing host was already moved.
 			idx = store.FindHostIndexByAlias(st, decision.Conflict.Existing.Alias)
 		}
 		if idx < 0 {
@@ -179,12 +173,13 @@ func ApplyConflictDecision(st *model.Store, decision ImportDecision) (model.Conf
 		if err := store.ValidateHost(replacement); err != nil {
 			return "", err
 		}
-		// Ensure the replacement alias doesn't collide with a *different* host in the store.
 		otherIdx := store.FindHostIndexByAlias(st, replacement.Alias)
 		if otherIdx >= 0 && otherIdx != idx {
 			return "", fmt.Errorf("alias %q is already used by another host (%s)", replacement.Alias, st.Hosts[otherIdx].HostName)
 		}
-		store.EnsureGroup(st, replacement.Group)
+		for _, g := range replacement.Groups {
+			store.EnsureGroup(st, g)
+		}
 		st.Hosts[idx] = replacement
 		store.Normalize(st)
 		return model.ConflictOverwrite, nil
@@ -207,10 +202,6 @@ func ApplyConflictDecision(st *model.Store, decision ImportDecision) (model.Conf
 }
 
 func exportHostToLocalHost(in model.ExportHost) model.Host {
-	g := strings.TrimSpace(in.Group)
-	if g == "" {
-		g = model.DefaultGroup
-	}
 	var extra map[string]string
 	if len(in.ExtraOptions) > 0 {
 		extra = make(map[string]string, len(in.ExtraOptions))
@@ -225,7 +216,7 @@ func exportHostToLocalHost(in model.ExportHost) model.Host {
 		Port:         in.Port,
 		IdentityFile: strings.TrimSpace(in.IdentityFile),
 		ProxyJump:    strings.TrimSpace(in.ProxyJump),
-		Group:        g,
+		Groups:       store.NormalizeHostGroups(in.Groups),
 		Type:         model.HostTypeLocal,
 		Active:       true,
 		ExtraOptions: extra,

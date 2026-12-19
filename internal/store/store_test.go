@@ -1,13 +1,15 @@
 package store
 
 import (
+	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"sshm/internal/model"
 )
 
-func TestStoreSaveLoadAndGroupOps(t *testing.T) {
+func TestStoreSaveLoadAndMultiGroupOps(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "store.json")
 
@@ -20,7 +22,10 @@ func TestStoreSaveLoadAndGroupOps(t *testing.T) {
 	}
 
 	if err := AddGroup(st, "gpu"); err != nil {
-		t.Fatalf("AddGroup: %v", err)
+		t.Fatalf("AddGroup gpu: %v", err)
+	}
+	if err := AddGroup(st, "lab"); err != nil {
+		t.Fatalf("AddGroup lab: %v", err)
 	}
 	if err := AddGroup(st, "gpu"); err == nil {
 		t.Fatalf("expected duplicate group error")
@@ -36,7 +41,7 @@ func TestStoreSaveLoadAndGroupOps(t *testing.T) {
 		Alias:    "jump-01",
 		HostName: "10.8.0.1",
 		User:     "ops",
-		Group:    "gpu",
+		Groups:   []string{"gpu"},
 		Type:     model.HostTypeSync,
 		Active:   true,
 	})
@@ -48,7 +53,7 @@ func TestStoreSaveLoadAndGroupOps(t *testing.T) {
 		HostName:  "10.8.0.10",
 		User:      "dev",
 		ProxyJump: "jump-01",
-		Group:     "gpu",
+		Groups:    []string{"gpu", "lab"},
 		Type:      model.HostTypeLocal,
 		Active:    true,
 	})
@@ -56,12 +61,36 @@ func TestStoreSaveLoadAndGroupOps(t *testing.T) {
 		t.Fatalf("AddHost gpu-01: %v", err)
 	}
 
-	// Rename group updates hosts.
+	// Host in multiple groups is counted in both.
+	counts := GroupCounts(st)
+	if counts["gpu"] != 2 || counts["lab"] != 1 || counts[model.DefaultGroup] != 0 {
+		t.Fatalf("unexpected group counts: %+v", counts)
+	}
+
+	// Batch SetGroupMembers: add jump-01 to lab, remove gpu-01 from lab.
+	added, removed, err := SetGroupMembers(st, "lab", map[string]bool{"jump-01": true})
+	if err != nil || added != 1 || removed != 1 {
+		t.Fatalf("SetGroupMembers: added=%d removed=%d err=%v", added, removed, err)
+	}
+	if !HostHasGroup(st.Hosts[0], "lab") || HostHasGroup(st.Hosts[1], "lab") {
+		t.Fatalf("unexpected group membership after batch update: %+v / %+v", st.Hosts[0].Groups, st.Hosts[1].Groups)
+	}
+
+	// Batch SetTypeMembers: set only gpu-01 to sync (jump-01 becomes local).
+	tAdded, tRemoved, err := SetTypeMembers(st, model.HostTypeSync, map[string]bool{"gpu-01": true})
+	if err != nil || tAdded != 1 || tRemoved != 1 {
+		t.Fatalf("SetTypeMembers: added=%d removed=%d err=%v", tAdded, tRemoved, err)
+	}
+	if st.Hosts[0].Type != model.HostTypeLocal || st.Hosts[1].Type != model.HostTypeSync {
+		t.Fatalf("unexpected types after SetTypeMembers: %v / %v", st.Hosts[0].Type, st.Hosts[1].Type)
+	}
+
+	// Rename group updates hosts across all their groups.
 	if err := RenameGroup(st, "gpu", "compute"); err != nil {
 		t.Fatalf("RenameGroup: %v", err)
 	}
-	if st.Hosts[0].Group != "compute" || st.Hosts[1].Group != "compute" {
-		t.Fatalf("expected hosts moved to compute, got %q / %q", st.Hosts[0].Group, st.Hosts[1].Group)
+	if !HostHasGroup(st.Hosts[0], "compute") || !HostHasGroup(st.Hosts[1], "compute") {
+		t.Fatalf("expected hosts updated to compute, got %v / %v", st.Hosts[0].Groups, st.Hosts[1].Groups)
 	}
 
 	// Rename jump host alias updates ProxyJump references.
@@ -82,12 +111,15 @@ func TestStoreSaveLoadAndGroupOps(t *testing.T) {
 		t.Fatalf("expected inactive jump host warning")
 	}
 
-	// Delete group moves hosts back to ungrouped.
+	// Delete group: bastion keeps "lab", gpu-01 falls back to "ungrouped".
 	if err := DeleteGroup(st, "compute"); err != nil {
 		t.Fatalf("DeleteGroup: %v", err)
 	}
-	if st.Hosts[0].Group != model.DefaultGroup || st.Hosts[1].Group != model.DefaultGroup {
-		t.Fatalf("expected hosts moved back to ungrouped")
+	if !slices.Equal(st.Hosts[0].Groups, []string{"lab"}) {
+		t.Fatalf("expected bastion to keep [lab], got %v", st.Hosts[0].Groups)
+	}
+	if !slices.Equal(st.Hosts[1].Groups, []string{model.DefaultGroup}) {
+		t.Fatalf("expected gpu-01 to fall back to [ungrouped], got %v", st.Hosts[1].Groups)
 	}
 
 	if err := Save(path, st); err != nil {
@@ -99,5 +131,28 @@ func TestStoreSaveLoadAndGroupOps(t *testing.T) {
 	}
 	if len(reloaded.Hosts) != 2 || reloaded.Hosts[1].ProxyJump != "bastion" {
 		t.Fatalf("unexpected reloaded store: %+v", reloaded)
+	}
+}
+
+func TestLegacySingleGroupMigration(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "store.json")
+	legacyJSON := `{
+  "version": 1,
+  "groups": ["ungrouped", "dev"],
+  "hosts": [
+    {"alias": "old-box", "hostname": "10.0.0.8", "group": "dev", "type": "local", "active": true}
+  ]
+}`
+	if err := os.WriteFile(path, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load legacy store: %v", err)
+	}
+	if !slices.Equal(st.Hosts[0].Groups, []string{"dev"}) {
+		t.Fatalf("expected legacy group migrated to [dev], got %v", st.Hosts[0].Groups)
 	}
 }

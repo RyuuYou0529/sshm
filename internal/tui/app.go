@@ -40,12 +40,13 @@ const (
 	modalNone modalKind = iota
 	modalHostForm
 	modalKeyPicker
-	modalGroupPicker
+	modalHostGroupChecklist
 	modalJumpPicker
 	modalConfirmDeleteHost
 	modalGroupAdd
 	modalGroupRename
 	modalConfirmDeleteGroup
+	modalMemberChecklist
 	modalViewPublicKey
 	modalExportPath
 	modalImportPath
@@ -55,6 +56,13 @@ const (
 	modalConfirmInit
 	modalConfirmRollbackBackup
 	modalConfirmRollbackFlatten
+)
+
+type memberTargetKind int
+
+const (
+	memberTargetGroup memberTargetKind = iota
+	memberTargetType
 )
 
 type sshFinishedMsg struct {
@@ -78,15 +86,15 @@ type Model struct {
 	statusIsErr  bool
 
 	// Hosts module state
-	hostsFocus      hostsFocus
-	groupFilterIdx  int // 0 = All, 1..N = st.Groups[i-1]
-	hostCursor      int
-	filterActive    bool
-	filterInput     textinput.Model
-	filterQuery     string
+	hostsFocus     hostsFocus
+	groupFilterIdx int // 0 = All, 1..N = st.Groups[i-1]
+	hostCursor     int
+	filterActive   bool
+	filterInput    textinput.Model
+	filterQuery    string
 
-	// Groups module state
-	groupCursor int
+	// Groups & Types module state
+	groupCursor int // 0..len(st.Groups)-1 = groups, len(st.Groups) = sync, len(st.Groups)+1 = local
 
 	// Keys module state
 	keyCursor       int
@@ -109,26 +117,40 @@ type Model struct {
 	// Host add/edit form state
 	hostForm hostFormState
 
-	// Picker overlay state (key, group, jump)
+	// Single-select picker overlay state (key, jump)
 	pickerItems  []pickerOption
 	pickerCursor int
 	pickerTarget string // host alias being edited
+
+	// Multi-select group checklist for a single host
+	hostGroupChecks map[string]bool
+	hostGroupCursor int
+	hostGroupList   []string // custom groups only
+
+	// Batch member checklist for entering a Group or Type in [2] Groups
+	memberKind         memberTargetKind
+	memberGroupName    string
+	memberHostType     model.HostType
+	memberSelected     map[string]bool // alias -> checked
+	memberCursor       int
+	memberFilterActive bool
+	memberFilterInput  textinput.Model
+	memberFilterQuery  string
 
 	// Pending delete / confirmation target
 	confirmTarget string
 
 	// Import wizard state
-	importPath        string
-	importBundle      *model.ExportBundle
-	importSelected    map[int]bool
-	importCursor      int
-	importNonConflict []model.ExportHost
-	importConflicts   []transfer.IPConflict
-	importConflictIdx int
+	importPath         string
+	importBundle       *model.ExportBundle
+	importSelected     map[int]bool
+	importCursor       int
+	importNonConflict  []model.ExportHost
+	importConflicts    []transfer.IPConflict
+	importConflictIdx  int
 	importKeepBothMode bool
-	importAliasQueue  []model.ExportHost
-	importSummary     transfer.ImportSummary
-	exitAfterImport   bool
+	importAliasQueue   []model.ExportHost
+	importSummary      transfer.ImportSummary
 }
 
 type pickerOption struct {
@@ -155,7 +177,6 @@ func RunWithImport(paths store.Paths, filePath string) error {
 		return err
 	}
 	m.activeModule = ModuleSync
-	m.exitAfterImport = false
 	if err := m.startImportWizard(filePath); err != nil {
 		return err
 	}
@@ -175,19 +196,24 @@ func newModel(paths store.Paths) (*Model, error) {
 	filterInput.Placeholder = "filter by alias, IP, user, group..."
 	filterInput.CharLimit = 80
 
+	memberFilterInput := textinput.New()
+	memberFilterInput.Placeholder = "filter hosts by alias, IP, group..."
+	memberFilterInput.CharLimit = 80
+
 	promptInput := textinput.New()
 	promptInput.CharLimit = 256
 
 	m := &Model{
-		paths:        paths,
-		st:           st,
-		scanner:      scanner,
-		activeModule: ModuleHosts,
-		hostsFocus:   focusHostsPane,
-		filterInput:  filterInput,
-		promptInput:  promptInput,
-		width:        100,
-		height:       30,
+		paths:             paths,
+		st:                st,
+		scanner:           scanner,
+		activeModule:      ModuleHosts,
+		hostsFocus:        focusHostsPane,
+		filterInput:       filterInput,
+		memberFilterInput: memberFilterInput,
+		promptInput:       promptInput,
+		width:             100,
+		height:            30,
 	}
 	m.refreshAuxiliary()
 	if !store.Exists(paths.StoreFile) && !sshconfig.IsManagedConfig(paths.SSHConfigFile) {
@@ -240,10 +266,12 @@ func (m *Model) clampCursors() {
 		m.hostCursor = len(hosts) - 1
 	}
 
-	if len(m.st.Groups) == 0 {
+	// Groups view lists len(st.Groups) groups + 2 types (sync, local)
+	totalGroupRows := len(m.st.Groups) + 2
+	if totalGroupRows == 0 {
 		m.groupCursor = 0
-	} else if m.groupCursor >= len(m.st.Groups) {
-		m.groupCursor = len(m.st.Groups) - 1
+	} else if m.groupCursor >= totalGroupRows {
+		m.groupCursor = totalGroupRows - 1
 	}
 
 	if len(m.sshKeys) == 0 {
@@ -337,14 +365,18 @@ func (m *Model) updateModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch m.modal {
 	case modalHostForm:
 		return m.updateHostForm(msg)
-	case modalKeyPicker, modalGroupPicker, modalJumpPicker:
+	case modalKeyPicker, modalJumpPicker:
 		return m.updatePicker(msg)
+	case modalHostGroupChecklist:
+		return m.updateHostGroupChecklist(msg)
 	case modalConfirmDeleteHost:
 		return m.updateConfirmDeleteHost(msg)
 	case modalGroupAdd, modalGroupRename:
 		return m.updateGroupPrompt(msg)
 	case modalConfirmDeleteGroup:
 		return m.updateConfirmDeleteGroup(msg)
+	case modalMemberChecklist:
+		return m.updateMemberChecklist(msg)
 	case modalViewPublicKey:
 		if msg.String() == "esc" || msg.String() == "enter" || msg.String() == "q" {
 			m.modal = modalNone
@@ -457,6 +489,14 @@ func (m *Model) renderHelpBar(width int) string {
 		switch m.modal {
 		case modalHostForm:
 			hints = []string{"Tab/↑↓:field", "←→/Space:toggle", "Ctrl+S:save", "Esc:cancel"}
+		case modalHostGroupChecklist:
+			hints = []string{"j/k:move", "Space:toggle group", "Enter:save", "Esc:cancel"}
+		case modalMemberChecklist:
+			if m.memberFilterActive {
+				hints = []string{"Enter:apply filter", "Esc:clear filter"}
+			} else {
+				hints = []string{"j/k:move", "Space:include/exclude", "a:all/none", "/:filter", "Enter/Ctrl+S:save", "Esc:cancel"}
+			}
 		case modalImportSelect:
 			hints = []string{"j/k:move", "Space:toggle", "a:all/none", "Enter:next", "Esc:cancel"}
 		case modalImportConflict:
@@ -474,10 +514,10 @@ func (m *Model) renderHelpBar(width int) string {
 			if m.filterActive {
 				hints = []string{"Enter:apply filter", "Esc:clear filter"}
 			} else {
-				hints = []string{"Tab:pane", "j/k:move", "Enter:ssh", "Space:active", "t:type", "i:key", "p:jump", "g:group", "a:add", "e:edit", "d:del", "/:search", "q:quit"}
+				hints = []string{"Tab:pane", "j/k:move", "Enter:ssh", "Space:active", "t:type", "i:key", "p:jump", "g:groups", "a:add", "e:edit", "d:del", "/:search", "q:quit"}
 			}
 		case ModuleGroups:
-			hints = []string{"j/k:move", "Enter:view hosts", "a:new group", "r:rename", "d:delete", "1-5:menu", "q:quit"}
+			hints = []string{"j/k:move", "Enter:manage members", "v:view hosts", "a:new group", "r:rename", "d:delete", "1-5:menu", "q:quit"}
 		case ModuleKeys:
 			hints = []string{"j/k:move", "Enter:view .pub", "r:rescan", "1-5:menu", "q:quit"}
 		case ModuleSync:
@@ -503,8 +543,10 @@ func (m *Model) renderModal(width, height int) string {
 	switch m.modal {
 	case modalHostForm:
 		content = m.viewHostForm()
-	case modalKeyPicker, modalGroupPicker, modalJumpPicker:
+	case modalKeyPicker, modalJumpPicker:
 		content = m.viewPicker()
+	case modalHostGroupChecklist:
+		content = m.viewHostGroupChecklist()
 	case modalConfirmDeleteHost:
 		content = fmt.Sprintf("%s\n\nDelete host %q?\n\n%s",
 			styleTitle.Render("Confirm Delete Host"),
@@ -515,11 +557,13 @@ func (m *Model) renderModal(width, height int) string {
 	case modalGroupRename:
 		content = m.viewSimplePrompt("Rename Group", fmt.Sprintf("Rename group %q to:", m.confirmTarget))
 	case modalConfirmDeleteGroup:
-		content = fmt.Sprintf("%s\n\nDelete group %q?\nAll hosts in this group will be moved to %q.\n\n%s",
+		content = fmt.Sprintf("%s\n\nDelete group %q?\nHosts with no remaining custom groups will fall back to %q.\n\n%s",
 			styleTitle.Render("Confirm Delete Group"),
 			m.confirmTarget,
 			model.DefaultGroup,
 			styleMuted.Render("Press y / Enter to confirm, or n / Esc to cancel."))
+	case modalMemberChecklist:
+		content = m.viewMemberChecklist(width-12, height-6)
 	case modalViewPublicKey:
 		content = m.viewPublicKeyModal(width - 12)
 	case modalExportPath:

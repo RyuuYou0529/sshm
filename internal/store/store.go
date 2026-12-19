@@ -139,6 +139,25 @@ func AtomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
+// NormalizeHostGroups deduplicates group names, strips "ungrouped" if any custom group is present,
+// and falls back to ["ungrouped"] when no custom groups exist.
+func NormalizeHostGroups(groups []string) []string {
+	seen := map[string]bool{}
+	var custom []string
+	for _, g := range groups {
+		g = strings.TrimSpace(g)
+		if g == "" || g == model.DefaultGroup || seen[g] {
+			continue
+		}
+		seen[g] = true
+		custom = append(custom, g)
+	}
+	if len(custom) == 0 {
+		return []string{model.DefaultGroup}
+	}
+	return custom
+}
+
 // Normalize enforces invariants on a Store: default group present, deduplicated groups,
 // valid host types and groups.
 func Normalize(st *model.Store) {
@@ -165,13 +184,12 @@ func Normalize(st *model.Store) {
 		h.IdentityFile = strings.TrimSpace(h.IdentityFile)
 		h.ProxyJump = strings.TrimSpace(h.ProxyJump)
 
-		h.Group = strings.TrimSpace(h.Group)
-		if h.Group == "" {
-			h.Group = model.DefaultGroup
-		}
-		if !seen[h.Group] {
-			seen[h.Group] = true
-			groups = append(groups, h.Group)
+		h.Groups = NormalizeHostGroups(h.Groups)
+		for _, g := range h.Groups {
+			if !seen[g] {
+				seen[g] = true
+				groups = append(groups, g)
+			}
 		}
 
 		if h.Type != model.HostTypeLocal && h.Type != model.HostTypeSync {
@@ -186,6 +204,19 @@ func Normalize(st *model.Store) {
 	if st.Hosts == nil {
 		st.Hosts = []model.Host{}
 	}
+}
+
+// HostHasGroup reports whether host h belongs to group.
+func HostHasGroup(h model.Host, group string) bool {
+	return slices.Contains(h.Groups, group)
+}
+
+// FormatHostGroups joins a host's groups for display.
+func FormatHostGroups(h model.Host) string {
+	if len(h.Groups) == 0 {
+		return model.DefaultGroup
+	}
+	return strings.Join(h.Groups, ", ")
 }
 
 // EnsureGroup adds a group if it does not already exist.
@@ -234,14 +265,18 @@ func RenameGroup(st *model.Store, oldName, newName string) error {
 	}
 	st.Groups[idx] = newName
 	for i := range st.Hosts {
-		if st.Hosts[i].Group == oldName {
-			st.Hosts[i].Group = newName
+		for j, g := range st.Hosts[i].Groups {
+			if g == oldName {
+				st.Hosts[i].Groups[j] = newName
+			}
 		}
+		st.Hosts[i].Groups = NormalizeHostGroups(st.Hosts[i].Groups)
 	}
 	return nil
 }
 
-// DeleteGroup removes a custom group and moves all its hosts into "ungrouped".
+// DeleteGroup removes a custom group from all hosts; hosts with no remaining custom groups
+// automatically fall back to "ungrouped".
 func DeleteGroup(st *model.Store, name string) error {
 	name = strings.TrimSpace(name)
 	if name == model.DefaultGroup {
@@ -253,9 +288,13 @@ func DeleteGroup(st *model.Store, name string) error {
 	}
 	st.Groups = slices.Delete(st.Groups, idx, idx+1)
 	for i := range st.Hosts {
-		if st.Hosts[i].Group == name {
-			st.Hosts[i].Group = model.DefaultGroup
+		var kept []string
+		for _, g := range st.Hosts[i].Groups {
+			if g != name {
+				kept = append(kept, g)
+			}
 		}
+		st.Hosts[i].Groups = NormalizeHostGroups(kept)
 	}
 	return nil
 }
@@ -310,10 +349,10 @@ func AddHost(st *model.Store, h model.Host) error {
 	if FindHostIndexByAlias(st, strings.TrimSpace(h.Alias)) >= 0 {
 		return fmt.Errorf("host alias %q already exists", h.Alias)
 	}
-	if strings.TrimSpace(h.Group) == "" {
-		h.Group = model.DefaultGroup
+	h.Groups = NormalizeHostGroups(h.Groups)
+	for _, g := range h.Groups {
+		EnsureGroup(st, g)
 	}
-	EnsureGroup(st, h.Group)
 	if h.Type != model.HostTypeLocal && h.Type != model.HostTypeSync {
 		h.Type = model.HostTypeLocal
 	}
@@ -336,10 +375,10 @@ func UpdateHost(st *model.Store, origAlias string, updated model.Host) error {
 	if newAlias != origAlias && FindHostIndexByAlias(st, newAlias) >= 0 {
 		return fmt.Errorf("host alias %q already exists", newAlias)
 	}
-	if strings.TrimSpace(updated.Group) == "" {
-		updated.Group = model.DefaultGroup
+	updated.Groups = NormalizeHostGroups(updated.Groups)
+	for _, g := range updated.Groups {
+		EnsureGroup(st, g)
 	}
-	EnsureGroup(st, updated.Group)
 	if updated.Type != model.HostTypeLocal && updated.Type != model.HostTypeSync {
 		updated.Type = model.HostTypeLocal
 	}
@@ -413,31 +452,109 @@ func SetHostKey(st *model.Store, alias, keyPath string) error {
 	return nil
 }
 
-// SetHostGroup moves a host to a different group.
-func SetHostGroup(st *model.Store, alias, group string) error {
+// SetHostGroups replaces the complete set of groups assigned to a host.
+func SetHostGroups(st *model.Store, alias string, groups []string) error {
 	idx := FindHostIndexByAlias(st, alias)
 	if idx < 0 {
 		return fmt.Errorf("host %q not found", alias)
 	}
-	group = strings.TrimSpace(group)
-	if group == "" {
-		group = model.DefaultGroup
+	normalized := NormalizeHostGroups(groups)
+	for _, g := range normalized {
+		EnsureGroup(st, g)
 	}
-	EnsureGroup(st, group)
-	st.Hosts[idx].Group = group
+	st.Hosts[idx].Groups = normalized
 	return nil
 }
 
+// SetGroupMembers updates membership of a custom group across all hosts.
+// Checked aliases are added to group; unchecked aliases are removed from group
+// (and fall back to "ungrouped" if no custom groups remain).
+// Returns (addedCount, removedCount, error).
+func SetGroupMembers(st *model.Store, group string, members map[string]bool) (int, int, error) {
+	group = strings.TrimSpace(group)
+	if group == model.DefaultGroup {
+		return 0, 0, fmt.Errorf("%q is managed automatically for hosts without custom groups", model.DefaultGroup)
+	}
+	if !slices.Contains(st.Groups, group) {
+		return 0, 0, fmt.Errorf("group %q not found", group)
+	}
+
+	added, removed := 0, 0
+	for i := range st.Hosts {
+		h := &st.Hosts[i]
+		has := HostHasGroup(*h, group)
+		want := members[h.Alias]
+		if want && !has {
+			h.Groups = NormalizeHostGroups(append(h.Groups, group))
+			added++
+		} else if !want && has {
+			var kept []string
+			for _, g := range h.Groups {
+				if g != group {
+					kept = append(kept, g)
+				}
+			}
+			h.Groups = NormalizeHostGroups(kept)
+			removed++
+		}
+	}
+	return added, removed, nil
+}
+
+// SetTypeMembers batch-updates host types for targetType ("sync" or "local").
+// Checked aliases are set to targetType; unchecked aliases are set to the opposite type.
+// Returns (addedToTarget, removedFromTarget, error).
+func SetTypeMembers(st *model.Store, targetType model.HostType, members map[string]bool) (int, int, error) {
+	var otherType model.HostType
+	switch targetType {
+	case model.HostTypeSync:
+		otherType = model.HostTypeLocal
+	case model.HostTypeLocal:
+		otherType = model.HostTypeSync
+	default:
+		return 0, 0, fmt.Errorf("invalid host type %q", targetType)
+	}
+
+	added, removed := 0, 0
+	for i := range st.Hosts {
+		h := &st.Hosts[i]
+		want := members[h.Alias]
+		if want && h.Type != targetType {
+			h.Type = targetType
+			added++
+		} else if !want && h.Type == targetType {
+			h.Type = otherType
+			removed++
+		}
+	}
+	return added, removed, nil
+}
+
 // GroupCounts returns a map of group name -> host count.
+// A host in multiple groups is counted in each of its groups.
 func GroupCounts(st *model.Store) map[string]int {
 	counts := make(map[string]int, len(st.Groups))
 	for _, g := range st.Groups {
 		counts[g] = 0
 	}
 	for _, h := range st.Hosts {
-		counts[h.Group]++
+		for _, g := range h.Groups {
+			counts[g]++
+		}
 	}
 	return counts
+}
+
+// TypeCounts returns counts of sync and local hosts.
+func TypeCounts(st *model.Store) (syncCount, localCount int) {
+	for _, h := range st.Hosts {
+		if h.Type == model.HostTypeSync {
+			syncCount++
+		} else {
+			localCount++
+		}
+	}
+	return syncCount, localCount
 }
 
 // JumpWarning returns a human-readable warning if any ProxyJump hop is missing or inactive.

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -36,7 +37,7 @@ func TestTUIModuleNavigationAndImportWizard(t *testing.T) {
 		Alias:    "local-gpu",
 		HostName: "10.8.0.10",
 		User:     "bob",
-		Group:    model.DefaultGroup,
+		Groups:   []string{model.DefaultGroup},
 		Type:     model.HostTypeLocal,
 		Active:   true,
 	})
@@ -83,7 +84,7 @@ func TestTUIModuleNavigationAndImportWizard(t *testing.T) {
 		Alias:    "existing-box",
 		HostName: "10.8.0.10",
 		User:     "old",
-		Group:    model.DefaultGroup,
+		Groups:   []string{model.DefaultGroup},
 		Type:     model.HostTypeLocal,
 		Active:   true,
 	})
@@ -121,5 +122,83 @@ func TestTUIModuleNavigationAndImportWizard(t *testing.T) {
 	}
 	if len(m2.st.Hosts) != 1 || m2.st.Hosts[0].Alias != "local-gpu" || m2.st.Hosts[0].Type != model.HostTypeLocal || !m2.st.Hosts[0].Active {
 		t.Fatalf("unexpected store after overwrite: %+v", m2.st.Hosts)
+	}
+}
+
+func TestTUIBatchGroupAndTypeMembership(t *testing.T) {
+	home := t.TempDir()
+	paths := store.PathsForHome(home, "")
+
+	st := store.NewEmpty()
+	_ = store.AddGroup(st, "gpu")
+	_ = store.AddGroup(st, "lab")
+	_ = store.AddHost(st, model.Host{
+		Alias:    "h1",
+		HostName: "10.0.0.1",
+		Groups:   []string{model.DefaultGroup},
+		Type:     model.HostTypeLocal,
+		Active:   true,
+	})
+	_ = store.AddHost(st, model.Host{
+		Alias:    "h2",
+		HostName: "10.0.0.2",
+		Groups:   []string{model.DefaultGroup},
+		Type:     model.HostTypeLocal,
+		Active:   true,
+	})
+	_ = store.Save(paths.StoreFile, st)
+
+	m, err := newModel(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Go to [2] Groups, move down to "gpu" (index 1), press Enter to open member checklist.
+	updated, _ := m.Update(keyMsg("2"))
+	m = updated.(*Model)
+	updated, _ = m.Update(keyMsg("j"))
+	m = updated.(*Model)
+	updated, _ = m.Update(keyMsg("enter"))
+	m = updated.(*Model)
+	if m.modal != modalMemberChecklist || m.memberKind != memberTargetGroup || m.memberGroupName != "gpu" {
+		t.Fatalf("expected group member checklist for gpu, got modal=%v kind=%v name=%q", m.modal, m.memberKind, m.memberGroupName)
+	}
+
+	// Press 'a' to select all hosts into "gpu", then Enter to save.
+	updated, _ = m.Update(keyMsg("a"))
+	m = updated.(*Model)
+	updated, _ = m.Update(keyMsg("enter"))
+	m = updated.(*Model)
+	if !store.HostHasGroup(m.st.Hosts[0], "gpu") || !store.HostHasGroup(m.st.Hosts[1], "gpu") {
+		t.Fatalf("expected both hosts in gpu, got %v / %v", m.st.Hosts[0].Groups, m.st.Hosts[1].Groups)
+	}
+
+	// Move down to "lab" (index 2), add h1 so h1 belongs to both ["gpu", "lab"].
+	updated, _ = m.Update(keyMsg("j"))
+	m = updated.(*Model)
+	updated, _ = m.Update(keyMsg("enter"))
+	m = updated.(*Model)
+	updated, _ = m.Update(keyMsg(" ")) // toggle h1
+	m = updated.(*Model)
+	updated, _ = m.Update(keyMsg("enter"))
+	m = updated.(*Model)
+	if !slices.Equal(m.st.Hosts[0].Groups, []string{"gpu", "lab"}) {
+		t.Fatalf("expected h1 in [gpu lab], got %v", m.st.Hosts[0].Groups)
+	}
+
+	// Move down to "sync" under TYPES (index 3), press Enter, toggle all ('a'), save.
+	updated, _ = m.Update(keyMsg("j"))
+	m = updated.(*Model)
+	updated, _ = m.Update(keyMsg("enter"))
+	m = updated.(*Model)
+	if m.modal != modalMemberChecklist || m.memberKind != memberTargetType || m.memberHostType != model.HostTypeSync {
+		t.Fatalf("expected type member checklist for sync, got modal=%v kind=%v type=%q", m.modal, m.memberKind, m.memberHostType)
+	}
+	updated, _ = m.Update(keyMsg("a"))
+	m = updated.(*Model)
+	updated, _ = m.Update(keyMsg("enter"))
+	m = updated.(*Model)
+	if m.st.Hosts[0].Type != model.HostTypeSync || m.st.Hosts[1].Type != model.HostTypeSync {
+		t.Fatalf("expected both hosts set to sync, got %v / %v", m.st.Hosts[0].Type, m.st.Hosts[1].Type)
 	}
 }

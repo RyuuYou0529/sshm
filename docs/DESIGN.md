@@ -14,9 +14,9 @@
 
 ## 2. Core Domain Rules
 
-- **Group**: Unique per host. Built-in `ungrouped` always exists and cannot be renamed or deleted. Deleting any custom group moves its hosts back to `ungrouped`.
+- **Groups**: A host may belong to multiple custom groups (`groups: []string`). Built-in `ungrouped` is the automatic fallback for hosts with no custom groups and cannot be renamed or deleted. Deleting a custom group removes it from hosts; any host left with no custom groups falls back to `["ungrouped"]`.
 - **Type**: Unique per host: `local` (machine-local only) or `sync` (included in `export`).
-- **Active**: Boolean. Only `active: true` hosts are written to `~/.ssh/config.d/sshm.conf` and allowed to launch `ssh <alias>`.
+- **Active**: Boolean. Only `active: true` hosts are written to `~/.ssh/config.d/sshm.conf` (emitted once under their primary group with a `# groups: ...` note when belonging to multiple groups) and allowed to launch `ssh <alias>`.
 - **ProxyJump**: First-class field referencing another host alias. Warn if the referenced jump host is inactive or missing.
 
 ## 3. Init & Rollback
@@ -55,8 +55,8 @@ Two explicit exit modes to stop using `sshm`:
 
 Top navigation bar with 5 modules; entering any module starts in **browse mode**, and explicit keypresses trigger edit/action modes:
 
-1. **Hosts**: Group filter pane + host list + read-only detail pane (`Enter` ssh, `Space` active, `t` type, `k` pick local key, `g` move group, `a/e/d` add/edit/delete, `/` search).
-2. **Groups**: Browse groups and counts (`a` create, `r` rename, `d` delete).
+1. **Hosts**: Group filter pane + host list + read-only detail pane (`Enter` ssh, `Space` active, `t` type, `i` pick local key, `p` pick ProxyJump, `g` multi-select groups, `a/e/d` add/edit/delete, `/` search).
+2. **Groups**: Browse groups & types (`sync`/`local`) with counts; press `Enter` on any custom group or type to open the batch member checklist (include/exclude hosts with `Space`, `a`, `/`); `v` jump to filtered Hosts; `a/r/d` create/rename/delete custom groups.
 3. **Keys**: Browse local keys in `~/.ssh/` (`Enter` view `.pub` content).
 4. **Sync**: Export preview/write and two-step Import wizard.
 5. **Config**: Status overview, backups list, `init`, and `rollback`.

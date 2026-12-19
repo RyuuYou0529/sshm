@@ -94,7 +94,7 @@ func Parse(r io.Reader) (*ParseResult, error) {
 				}
 				h := model.Host{
 					Alias:  alias,
-					Group:  model.DefaultGroup,
+					Groups: []string{model.DefaultGroup},
 					Type:   model.HostTypeLocal,
 					Active: true,
 				}

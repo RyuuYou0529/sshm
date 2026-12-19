@@ -371,11 +371,11 @@ func (m *Model) viewImportSelect(maxW, maxH int) string {
 		if store.FindHostIndexByIP(m.st, h.HostName) >= 0 {
 			conflictTag = " " + styleWarn.Render("(IP exists locally)")
 		}
-		row := fmt.Sprintf("%s %-16s %-16s group:%-10s user:%s%s",
+		row := fmt.Sprintf("%s %-16s %-16s groups:%-14s user:%s%s",
 			box,
 			truncate(h.Alias, 16),
 			truncate(h.HostName, 16),
-			truncate(h.Group, 10),
+			truncate(strings.Join(h.Groups, ","), 14),
 			emptyDash(h.User),
 			conflictTag,
 		)
@@ -405,7 +405,7 @@ func (m *Model) viewImportConflict(maxW int) string {
 		fmt.Sprintf("Port:     %d", effectivePort(c.Existing.Port)),
 		fmt.Sprintf("Key:      %s", emptyDash(c.Existing.IdentityFile)),
 		fmt.Sprintf("Jump:     %s", emptyDash(c.Existing.ProxyJump)),
-		fmt.Sprintf("Group:    %s", c.Existing.Group),
+		fmt.Sprintf("Groups:   %s", store.FormatHostGroups(c.Existing)),
 	}, "\n"))
 
 	incomingBox := stylePaneFocused.Width(colW).Render(strings.Join([]string{
@@ -416,7 +416,7 @@ func (m *Model) viewImportConflict(maxW int) string {
 		fmt.Sprintf("Port:     %d", effectivePort(c.Incoming.Port)),
 		fmt.Sprintf("Key:      %s", emptyDash(c.Incoming.IdentityFile)),
 		fmt.Sprintf("Jump:     %s", emptyDash(c.Incoming.ProxyJump)),
-		fmt.Sprintf("Group:    %s", c.Incoming.Group),
+		fmt.Sprintf("Groups:   %s", strings.Join(c.Incoming.Groups, ", ")),
 	}, "\n"))
 
 	lines := []string{
@@ -496,8 +496,8 @@ func (m *Model) viewSync(width, height int) string {
 		lines = append(lines, styleMuted.Render("  None yet. Switch to [1] Hosts and press 't' on any host to mark it as sync."))
 	} else {
 		for _, h := range bundle.Hosts {
-			lines = append(lines, fmt.Sprintf("  %-18s %-16s group:%-12s user:%s",
-				truncate(h.Alias, 18), truncate(h.HostName, 16), truncate(h.Group, 12), emptyDash(h.User)))
+			lines = append(lines, fmt.Sprintf("  %-18s %-16s groups:%-16s user:%s",
+				truncate(h.Alias, 18), truncate(h.HostName, 16), truncate(strings.Join(h.Groups, ","), 16), emptyDash(h.User)))
 		}
 	}
 

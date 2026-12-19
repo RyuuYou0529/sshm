@@ -1,6 +1,10 @@
 package model
 
-import "time"
+import (
+	"encoding/json"
+	"strings"
+	"time"
+)
 
 const (
 	// StoreVersion is the schema version of store.json.
@@ -9,7 +13,7 @@ const (
 	// ExportVersion is the schema version of exported sync bundles.
 	ExportVersion = 1
 
-	// DefaultGroup is the built-in group that cannot be renamed or deleted.
+	// DefaultGroup is the built-in fallback group for hosts without custom groups.
 	DefaultGroup = "ungrouped"
 
 	// DefaultPort is the default SSH TCP port.
@@ -33,6 +37,7 @@ type Store struct {
 }
 
 // Host represents a single managed SSH host entry.
+// A host may belong to multiple custom groups; when it belongs to none, Groups is ["ungrouped"].
 type Host struct {
 	Alias        string            `json:"alias"`
 	HostName     string            `json:"hostname"`
@@ -40,10 +45,28 @@ type Host struct {
 	Port         int               `json:"port,omitempty"`
 	IdentityFile string            `json:"identity_file,omitempty"`
 	ProxyJump    string            `json:"proxy_jump,omitempty"`
-	Group        string            `json:"group"`
+	Groups       []string          `json:"groups"`
 	Type         HostType          `json:"type"`
 	Active       bool              `json:"active"`
 	ExtraOptions map[string]string `json:"extra_options,omitempty"`
+}
+
+// UnmarshalJSON supports both the current "groups": []string format and
+// legacy single-group "group": string files without data loss.
+func (h *Host) UnmarshalJSON(data []byte) error {
+	type hostAlias Host
+	var aux struct {
+		hostAlias
+		LegacyGroup string `json:"group"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*h = Host(aux.hostAlias)
+	if len(h.Groups) == 0 && strings.TrimSpace(aux.LegacyGroup) != "" {
+		h.Groups = []string{strings.TrimSpace(aux.LegacyGroup)}
+	}
+	return nil
 }
 
 // ExportBundle is the portable file produced by `sshm export` and consumed by `sshm import`.
@@ -63,8 +86,25 @@ type ExportHost struct {
 	Port         int               `json:"port,omitempty"`
 	IdentityFile string            `json:"identity_file,omitempty"`
 	ProxyJump    string            `json:"proxy_jump,omitempty"`
-	Group        string            `json:"group"`
+	Groups       []string          `json:"groups"`
 	ExtraOptions map[string]string `json:"extra_options,omitempty"`
+}
+
+// UnmarshalJSON supports both "groups": []string and legacy "group": string in export files.
+func (eh *ExportHost) UnmarshalJSON(data []byte) error {
+	type exportHostAlias ExportHost
+	var aux struct {
+		exportHostAlias
+		LegacyGroup string `json:"group"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*eh = ExportHost(aux.exportHostAlias)
+	if len(eh.Groups) == 0 && strings.TrimSpace(aux.LegacyGroup) != "" {
+		eh.Groups = []string{strings.TrimSpace(aux.LegacyGroup)}
+	}
+	return nil
 }
 
 // ConflictResolution describes how a duplicate-IP conflict is resolved during import.

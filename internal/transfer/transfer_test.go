@@ -2,6 +2,7 @@ package transfer
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"sshm/internal/model"
@@ -9,15 +10,16 @@ import (
 )
 
 func TestExportAndImportConflictFlow(t *testing.T) {
-	// Source machine store: 2 sync hosts + 1 local host.
+	// Source machine store: 2 sync hosts (one with multiple groups) + 1 local host.
 	src := store.NewEmpty()
 	_ = store.AddGroup(src, "gpu")
+	_ = store.AddGroup(src, "lab")
 	_ = store.AddHost(src, model.Host{
 		Alias:        "gpu-01",
 		HostName:     "10.8.0.10",
 		User:         "alice",
 		IdentityFile: "~/.ssh/id_src",
-		Group:        "gpu",
+		Groups:       []string{"gpu", "lab"},
 		Type:         model.HostTypeSync,
 		Active:       true,
 	})
@@ -25,7 +27,7 @@ func TestExportAndImportConflictFlow(t *testing.T) {
 		Alias:    "gpu-02",
 		HostName: "10.8.0.11",
 		User:     "alice",
-		Group:    "gpu",
+		Groups:   []string{"gpu"},
 		Type:     model.HostTypeSync,
 		Active:   false,
 	})
@@ -33,7 +35,7 @@ func TestExportAndImportConflictFlow(t *testing.T) {
 		Alias:    "local-only",
 		HostName: "10.8.0.99",
 		User:     "local",
-		Group:    "ungrouped",
+		Groups:   []string{"ungrouped"},
 		Type:     model.HostTypeLocal,
 		Active:   true,
 	})
@@ -59,7 +61,7 @@ func TestExportAndImportConflictFlow(t *testing.T) {
 		HostName:     "10.8.0.10",
 		User:         "bob",
 		IdentityFile: "~/.ssh/id_dst",
-		Group:        "ungrouped",
+		Groups:       []string{"ungrouped"},
 		Type:         model.HostTypeLocal,
 		Active:       true,
 	})
@@ -77,7 +79,7 @@ func TestExportAndImportConflictFlow(t *testing.T) {
 		t.Fatalf("ApplyNonConflict: %v", err)
 	}
 	idx := store.FindHostIndexByAlias(dst, "gpu-02")
-	if idx < 0 || dst.Hosts[idx].Type != model.HostTypeLocal || !dst.Hosts[idx].Active || dst.Hosts[idx].Group != "gpu" {
+	if idx < 0 || dst.Hosts[idx].Type != model.HostTypeLocal || !dst.Hosts[idx].Active || !slices.Equal(dst.Hosts[idx].Groups, []string{"gpu"}) {
 		t.Fatalf("unexpected imported non-conflict host: %+v", dst.Hosts[idx])
 	}
 
@@ -96,7 +98,7 @@ func TestExportAndImportConflictFlow(t *testing.T) {
 		t.Fatalf("expected both hosts present after KeepBoth: %+v", dstKeep.Hosts)
 	}
 
-	// Overwrite completely replaces local entry with imported fields, type=local, active=true.
+	// Overwrite completely replaces local entry with imported multi-group fields, type=local, active=true.
 	if _, err := ApplyConflictDecision(dst, ImportDecision{
 		Conflict:   conflicts[0],
 		Resolution: model.ConflictOverwrite,
@@ -108,7 +110,8 @@ func TestExportAndImportConflictFlow(t *testing.T) {
 		t.Fatalf("overwritten host not found")
 	}
 	h := dst.Hosts[overIdx]
-	if h.Alias != "gpu-01" || h.User != "alice" || h.IdentityFile != "~/.ssh/id_src" || h.Type != model.HostTypeLocal || !h.Active {
-		t.Fatalf("expected full overwrite with local+active, got %+v", h)
+	if h.Alias != "gpu-01" || h.User != "alice" || h.IdentityFile != "~/.ssh/id_src" ||
+		!slices.Equal(h.Groups, []string{"gpu", "lab"}) || h.Type != model.HostTypeLocal || !h.Active {
+		t.Fatalf("expected full overwrite with multi-group + local + active, got %+v", h)
 	}
 }
